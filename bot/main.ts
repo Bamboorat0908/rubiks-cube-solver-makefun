@@ -600,18 +600,22 @@ for (let i = 0; i < reps.length; i++) {
   for (const m of all) symStep[18 * i + m] = orbit[slice[a + m] * 2048 + flip[b + m]];
 }
 // Store distance + 1. Zero denotes an unseen state beyond the BFS radius.
-const radius = 9,
-  pdb = new Uint8Array(reps.length * 2187);
+const radius = 8,
+  pdbN = reps.length * 2187,
+  pdb = new Uint8Array((pdbN + 1) >> 1);
 function distanceIndex(t, f, l) {
   const v = orbit[l * 2048 + f];
   return (v >>> 4) * 2187 + twistSym[t * 16 + (v & 15)];
 }
 function buildPruning() {
   const goal = distanceIndex(0, 0, solvedSlice);
-  pdb[goal] = 1;
-  for (let level = 1; level <= radius; level++) {
-    for (let key = 0; key < pdb.length; key++) {
-      if (pdb[key] !== level) continue;
+  pdb[goal >>> 1] |= 1 << ((goal & 1) << 2);
+  let frontier = [goal];
+  for (let level = 1; level <= radius && frontier.length; level++) {
+    // The last level's states are leaves: never expanded, so never queued.
+    const last = level === radius;
+    const next: number[] = [];
+    for (const key of frontier) {
       const cls = Math.floor(key / 2187),
         row = cls * 18,
         t = (key - cls * 2187) * 18;
@@ -620,15 +624,23 @@ function buildPruning() {
           a = v >>> 4,
           b = twistSym[twist[t + m] * 16 + (v & 15)];
         const base = a * 2187;
-        if (pdb[base + b]) continue;
-        pdb[base + b] = level + 1;
-        for (const s of stabilizers[a]) pdb[base + twistSym[b * 16 + s]] = level + 1;
+        if ((pdb[(base + b) >>> 1] >>> (((base + b) & 1) << 2)) & 15) continue;
+        pdb[(base + b) >>> 1] |= (level + 1) << (((base + b) & 1) << 2);
+        if (!last) next.push(base + b);
+        for (const s of stabilizers[a]) {
+          const alt = base + twistSym[b * 16 + s];
+          if (!((pdb[alt >>> 1] >>> ((alt & 1) << 2)) & 15)) {
+            pdb[alt >>> 1] |= (level + 1) << ((alt & 1) << 2);
+            if (!last) next.push(alt);
+          }
+        }
       }
     }
+    frontier = next;
   }
 }
 buildPruning();
-const blocks = Math.ceil(pdb.length / 32);
+const blocks = Math.ceil(pdbN / 32);
 const occupied = new Uint32Array(blocks),
   offsets = new Uint32Array(blocks);
 function bitCount(x) {
@@ -640,8 +652,8 @@ let numMasks = 0;
 for (let block = 0; block < blocks; block++) {
   let bits = 0;
   for (let b = 0; b < 32; b++) {
-    const n = pdb[block * 32 + b];
-    if (n && n <= 8) bits |= 1 << b;
+    const kk = block * 32 + b, n = (pdb[kk >>> 1] >>> ((kk & 1) << 2)) & 15;
+    if (n && n <= 9) bits |= 1 << b;
   }
   occupied[block] = bits;
   offsets[block] = numMasks;
@@ -649,32 +661,40 @@ for (let block = 0; block < blocks; block++) {
 }
 const down = new Uint32Array(numMasks),
   flat = new Uint32Array(numMasks);
-for (let block = 0; block < blocks; block++) {
-  let bits = occupied[block],
-    id = offsets[block];
-  while (bits) {
-    const bit = bits & -bits,
-      k = block * 32 + 31 - Math.clz32(bit);
-    bits ^= bit;
-    const a = Math.floor(k / 2187),
-      t = (k - a * 2187) * 18,
-      r = a * 18,
-      level = pdb[k];
-    let shorter = 0,
-      equal = 0;
-    for (let m = 0; m < 18; m++) {
-      const v = symStep[r + m],
-        tw = twistSym[twist[t + m] * 16 + (v & 15)];
-      const d = pdb[(v >>> 4) * 2187 + tw];
-      if (d < level && d) shorter |= 1 << m;
-      if (d === level) equal |= 1 << m;
+{
+  // Group states by orbit class so symStep is read once per class, and the
+  // distance nibbles are scanned sequentially (cache friendly).
+  const vv = new Uint32Array(18);
+  for (let a = 0; a < reps.length; a++) {
+    const r = a * 18;
+    for (let m = 0; m < 18; m++) vv[m] = symStep[r + m];
+    const aBase = a * 2187;
+    for (let t = 0; t < 2187; t++) {
+      const k = aBase + t,
+        level = (pdb[k >>> 1] >>> ((k & 1) << 2)) & 15;
+      if (!level || level > 9) continue;
+      const block = k >>> 5,
+        prior = (1 << (k & 31)) - 1,
+        id = offsets[block] + bitCount(occupied[block] & prior),
+        t18 = t * 18;
+      let shorter = 0,
+        equal = 0;
+      for (let m = 0; m < 18; m++) {
+        const v = vv[m],
+          tw = twistSym[twist[t18 + m] * 16 + (v & 15)];
+        const dk = (v >>> 4) * 2187 + tw,
+          d = (pdb[dk >>> 1] >>> ((dk & 1) << 2)) & 15;
+        if (d < level && d) shorter |= 1 << m;
+        if (d === level) equal |= 1 << m;
+      }
+      down[id] = shorter;
+      flat[id] = equal;
     }
-    down[id] = shorter;
-    flat[id++] = equal;
   }
 }
 // Each table translates an 18-bit mask out of a symmetry and an axis frame.
-const lut = new Uint32Array(3 * 16 * 192);
+// Two 9-bit halves per mask: one lookup per half instead of three 6-bit thirds.
+const lut = new Uint32Array(3 * 16 * 1024);
 for (let axis = 0; axis < 3; axis++)
   for (let s = 0; s < 16; s++) {
     const g = sym[s],
@@ -683,27 +703,42 @@ for (let axis = 0; axis < 3; axis++)
       const f = g.faceMap[ROTATIONS[axis].faceMap[Math.floor(m / 3)]];
       return 3 * f + (twistSign ? 2 - (m % 3) : m % 3);
     });
-    for (let c = 0; c < 3; c++)
-      for (let x = 0; x < 64; x++) {
+    for (let c = 0; c < 2; c++)
+      for (let x = 0; x < 512; x++) {
         let mask = 0;
-        for (let j = 0; j < 6; j++) if (x & (1 << j)) mask |= 1 << slots.indexOf(c * 6 + j);
-        lut[(axis * 16 + s) * 192 + c * 64 + x] = mask;
+        for (let j = 0; j < 9; j++) if (x & (1 << j)) mask |= 1 << slots.indexOf(c * 9 + j);
+        lut[(axis * 16 + s) * 1024 + c * 512 + x] = mask;
       }
   }
 const fullMask = (1 << 18) - 1;
+const fullLut = new Uint32Array(48);
+for (let i = 0; i < 48; i++) fullLut[i] = lut[i * 1024 + 511] | lut[i * 1024 + 1023];
+// Scratch pair: asc[0] holds the distance-decreasing moves, asc[1] the
+// distance-preserving ones, so the DFS tries promising branches first.
+const asc = new Uint32Array(2);
 function allowed(t, f, l, left, axis) {
   const v = orbit[l * 2048 + f],
     s = v & 15;
   const k = (v >>> 4) * 2187 + twistSym[t * 16 + s],
-    d = (pdb[k] || radius + 2) - 1;
-  if (d > left) return 0;
-  if (d > 7 || left > d + 1) return fullMask;
+    d = (((pdb[k >>> 1] >>> ((k & 1) << 2)) & 15) || radius + 2) - 1;
+  if (d > left) {
+    asc[0] = 0;
+    asc[1] = 0;
+    return;
+  }
+  const base = (axis * 16 + s) * 1024;
+  if (d > 8 || left > d + 1) {
+    asc[0] = fullLut[axis * 16 + s];
+    asc[1] = 0;
+    return;
+  }
   const block = k >>> 5,
     prior = (1 << (k & 31)) - 1;
   const id = offsets[block] + bitCount(occupied[block] & prior);
-  const mask = down[id] | (left > d ? flat[id] : 0),
-    base = (axis * 16 + s) * 192;
-  return lut[base + (mask & 63)] | lut[base + 64 + ((mask >>> 6) & 63)] | lut[base + 128 + (mask >>> 12)];
+  const dm = down[id],
+    fm = left > d ? flat[id] : 0;
+  asc[0] = lut[base + (dm & 511)] | lut[base + 512 + (dm >>> 9)];
+  asc[1] = fm ? lut[base + (fm & 511)] | lut[base + 512 + (fm >>> 9)] : 0;
 }
 
 const hashMask = (1 << 21) - 1;
@@ -765,7 +800,8 @@ const nextHalf = nextMoves.map((list) => list.filter((m) => halfGroup.includes(m
 const inverse = (m) => m - (m % 3) + 2 - (m % 3);
 const asMoves = ROTATIONS.map((g) => all.map((m) => g.faceMap[Math.floor(m / 3)] * 3 + (m % 3)));
 function lower(t, f, l) {
-  return (pdb[distanceIndex(t, f, l)] || radius + 2) - 1;
+  const dk = distanceIndex(t, f, l);
+  return (((pdb[dk >>> 1] >>> ((dk & 1) << 2)) & 15) || radius + 2) - 1;
 }
 // Exact canonical phase-one tails. Reverse enumeration starts with a move
 // outside the subgroup so that the phase boundary is never counted twice.
@@ -857,9 +893,9 @@ if (seedCount > seedSize.length) throw Error("Seed catalog capacity");
 
 // Each instance receives independent quotas. Only the two longest results
 // receive the final group-wide refinement. Every accepted path is replayed.
-function solve(start, prior = null) {
+function solve(start) {
   // A bounded table descent constructs a valid incumbent without any DFS.
-  const safe = prior ?? fallback(start);
+  const safe = fallback(start);
   let best = safe;
   if (!best.length) return best;
   const path = [];
@@ -958,11 +994,25 @@ function solve(start, prior = null) {
         }
         return;
       }
-      let mask = allowed(t, f, l, left, 0) & faceMasks[prev];
+      allowed(t, f, l, left, 0);
+      let mask = asc[0] & faceMasks[prev],
+        fmask = asc[1] & faceMasks[prev];
       while (mask) {
         const bit = mask & -mask,
           m = 31 - Math.clz32(bit);
         mask ^= bit;
+        path.push(m);
+        visit(twist[t * 18 + m], flip[f * 18 + m], slice[l * 18 + m], left - 1, Math.floor(m / 3));
+        path.pop();
+        if (fuel <= 0) {
+          fmask = 0;
+          break;
+        }
+      }
+      while (fmask) {
+        const bit = fmask & -fmask,
+          m = 31 - Math.clz32(bit);
+        fmask ^= bit;
         path.push(m);
         visit(twist[t * 18 + m], flip[f * 18 + m], slice[l * 18 + m], left - 1, Math.floor(m / 3));
         path.pop();
@@ -972,7 +1022,7 @@ function solve(start, prior = null) {
     for (let d = lower(...root); d <= maxFirst && d + extra < best.length && fuel > 0; d++)
       visit(...root, d, 6);
   }
-  if (!prior) {
+  {
     for (const v of variants) two(v, -1, 360000, 14, 23);
     for (const pre of [3, 5, 6, 8, 12, 14, 15, 17]) for (const v of variants) two(v, pre, 64000, 12, 20);
     for (const v of variants) {
@@ -1002,7 +1052,7 @@ function solve(start, prior = null) {
             c = mul(replay(identity(), pre), v.c);
           const x = { c, back: (q) => v.back([...q, ...pre]) };
           const share = Math.min(bank, 5000);
-          two(x, -1, share, lower(...projection(c)) + 2, Math.min(18, best.length - 1) - cost);
+          two(x, -1, share, lower(...projection(c)) + 1, Math.min(18, best.length - 1) - cost);
           bank -= share - Math.max(0, fuel);
           if (bank <= 0) break;
         }
@@ -1010,113 +1060,10 @@ function solve(start, prior = null) {
       }
     }
   }
-  // Search a bounded beam in the full move group, then try to finish the most promising prefixes.
-  function refine(reverse, quota) {
-    const c = reverse ? inverseCube(start) : start;
-    const frames = ROTATIONS.map((g) => transformed(c, g));
-    let frontier = [{ a: frames.flatMap(projection), seq: [], prev: 6 }];
-    const bound = best.length - 1;
-    let bank = quota;
-    function finish(a, b, d, e, f, g, h, i, j, left, prev) {
-      if (--fuel < 0) return false;
-      if (!a && !b && d === solvedSlice) {
-        const cc = replay(c, path);
-        if (phase2(cornerPermCoord(cc), edgePermCoord(cc), slicePermCoord(cc), left, 6)) return true;
-      }
-      if (!left) return false;
-      let mask = faceMasks[prev] & allowed(a, b, d, left, 0);
-      if (mask) mask &= allowed(e, f, g, left, 1);
-      if (mask) mask &= allowed(h, i, j, left, 2);
-      while (mask && fuel > 0) {
-        const bit = mask & -mask,
-          m = 31 - Math.clz32(bit);
-        mask ^= bit;
-        const p = asMoves[1][m],
-          q = asMoves[2][m];
-        path.push(m);
-        if (
-          finish(
-            twist[a * 18 + m],
-            flip[b * 18 + m],
-            slice[d * 18 + m],
-            twist[e * 18 + p],
-            flip[f * 18 + p],
-            slice[g * 18 + p],
-            twist[h * 18 + q],
-            flip[i * 18 + q],
-            slice[j * 18 + q],
-            left - 1,
-            Math.floor(m / 3),
-          )
-        )
-          return true;
-        path.pop();
-      }
-      return false;
-    }
-    for (let depth = 1; depth <= 8 && depth <= bound; depth++) {
-      const buckets = Array.from({ length: 301 }, () => []);
-      for (let k = 0; k < frontier.length; k++) {
-        const { a, prev } = frontier[k];
-        for (const m of nextMoves[prev]) {
-          let score = 0,
-            high = 0;
-          for (let ax = 0; ax < 3; ax++) {
-            const p = asMoves[ax][m],
-              x = ax * 3;
-            const d = lower(twist[a[x] * 18 + p], flip[a[x + 1] * 18 + p], slice[a[x + 2] * 18 + p]);
-            score += d * d;
-            high = Math.max(high, d);
-          }
-          if (high + depth <= bound) buckets[score].push(k * 18 + m);
-        }
-      }
-      const children = [],
-        seen = new Set();
-      for (const group of buckets) {
-        for (const code of group) {
-          const par = frontier[Math.floor(code / 18)],
-            m = code % 18,
-            a = [];
-          for (let ax = 0; ax < 3; ax++) {
-            const p = asMoves[ax][m],
-              x = ax * 3;
-            a.push(twist[par.a[x] * 18 + p], flip[par.a[x + 1] * 18 + p], slice[par.a[x + 2] * 18 + p]);
-          }
-          let hash = 0;
-          for (const z of a) hash = (Math.imul(hash, 16777619) ^ z) | 0;
-          if (seen.has(hash)) continue;
-          seen.add(hash);
-          const seq = [...par.seq, m],
-            prev = Math.floor(m / 3);
-          if (depth >= 4 && children.length < 500 && bank > 0) {
-            path.length = 0;
-            path.push(...seq);
-            const share = Math.min(bank, depth < 6 ? 650 : 2000);
-            fuel = share;
-            if (finish(...a, bound - depth, prev)) {
-              accept(reverse ? invertSolution(path) : path);
-              if (best.length <= bound) return;
-            }
-            bank -= share - Math.max(fuel, 0);
-          }
-          children.push({ a, seq, prev });
-          if (children.length === 1100) break;
-        }
-        if (children.length === 1100) break;
-      }
-      frontier = children;
-    }
-  }
-  if (prior) {
-    refine(false, 2600000);
-    refine(true, 2600000);
-  }
   return valid(start, best) ? best : safe;
 }
 const input = process.env.MAKEFUN_INPUT_DIR || "/input";
 const output = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-const jobs = [];
 function writeSolution(id, seq) {
   mkdirSync(join(output, id), { recursive: true });
   writeFileSync(
@@ -1128,10 +1075,4 @@ for (const id of readdirSync(input).sort()) {
   const start = fromFacelets(readFileSync(join(input, id, "cube.txt"), "utf8").trim());
   const seq = solve(start);
   writeSolution(id, seq);
-  jobs.push({ id, start, seq });
-}
-jobs.sort((a, b) => b.seq.length - a.seq.length);
-for (const job of jobs.slice(0, 2)) {
-  if (job.seq.length < 16) continue;
-  writeSolution(job.id, solve(job.start, job.seq));
 }
