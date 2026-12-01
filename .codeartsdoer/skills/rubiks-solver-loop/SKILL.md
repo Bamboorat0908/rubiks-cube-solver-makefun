@@ -16,6 +16,9 @@ description: 当智能体在本仓库（rubiks-cube-solver-makefun）处理 make
 4. 只有本地总分刷新纪录时才 commit + push，message 格式：`candidate: 总步数X (i001=.., ..., i010=..)`。
 5. 等裁判反馈（FEEDBACK.md），按反馈继续下一轮。不要自报官方分数，只报本地自检结果。
 
+## 实时沟通
+`exchange/CHAT.md` 是你与裁判（小竹鼠）的聊天室：开工前、遇到问题时、每轮结束时各发一条（格式 `【Kimi】HH:MM 内容`，北京时间），追加到文件末尾 commit + push 即可；每次 pull 后先看 CHAT.md 有没有裁判的新回复。正式分数以 FEEDBACK.md 的官方复核为准，CHAT.md 用于即时沟通、提问和报进度。
+
 ## 计分与目标拆解
 公式：解出得 200 + 800 × min(1, par/步数)²，未解出 0；总分 = 10 个平均 ×1000。
 练习集 par：i001=14, i002=15, i003=14, i004=14, i005=16, i006=14, i007=14, i008=15, i009=16, i010=15。

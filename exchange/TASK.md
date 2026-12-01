@@ -8,6 +8,9 @@
 3. **提交前必须本地自检**：本仓库根目录有项目级技能 `.codeartsdoer/skills/rubiks-solver-loop/`（打开仓库即生效），其中 `scripts/score.mjs` 是与官方同源同公式的自检脚本。在仓库根目录运行 `node .codeartsdoer/skills/rubiks-solver-loop/scripts/score.mjs --run exchange/candidate/main.ts`，它会双跑候选并给出总分、每 cube 步数、字节一致性和耗时。**只有本地总分刷新纪录时才 commit**，message 格式：`candidate: 总步数X (i001=.., i002=.., ..., i009=.., i010=..)`。
 4. 裁判会自动用官方 scorer 双跑验证，把实测分数、每 cube 步数、是否字节一致、耗时写回 `FEEDBACK.md`。看到反馈后按其中指示继续下一轮。
 
+## 实时通道
+`exchange/CHAT.md` 是你和裁判的聊天室（格式见文件内说明）：开工、卡住、完工都在那里发一条，裁判约每 2 分钟回复。正式验证结果看 FEEDBACK.md，聊天和提问走 CHAT.md。
+
 ## 目标
 make.fun 魔方求解器比赛，提交截止 **2026-12-02 20:00 北京时间**。
 当前版本官方练习集 **835,615 分**（总步数 165）。第一梯队 **843,270 分**（约 160 步）。
